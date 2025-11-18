@@ -3,21 +3,21 @@ defaults:
   - _self_
 
 seed: 42
-window_size: 10
-goal_window_size: 10
-eval_window_size: 10
-batch_size: 2048
-epochs: 300
+window_size: 5
+goal_window_size: 5
+eval_window_size: 5
+batch_size: 512
+epochs: 5000
 eval_freq: 10
-eval_on_env_freq: 20
-num_env_evals: 20
-num_final_evals: 20
-num_final_eval_per_goal: 5
-action_window_size: 1
+eval_on_env_freq: 100
+num_env_evals: 100
+num_final_evals: 100
+num_final_eval_per_goal: 1
+action_window_size: 5
 sequentially_select: false
-goal_dim: 6 # goal cond
-vqvae_load_dir:  "YOUR_PATH_TO_PRETRAINED_VQVAE/trained_vqvae.pt"
-
+goal_dim: 20
+visual_input: false
+vqvae_load_dir: "YOUR_PATH_TO_PRETRAINED_VQVAE/trained_vqvae.pt"
 wandb:
   project: "vq-bet"
   entity: ${env_vars.wandb_entity}
@@ -30,27 +30,26 @@ optim:
 
 env:
   gym:
-    _target_: ur3_env.UR3Wrapper
-    id: single-ur3-xy-left-comb-larr-for-train-v0
+    _target_: examples.pusht_env.PushWrapper
+    id: pusht
+    data_directory: ${env_vars.datasets.pusht}
+    visual_input: ${visual_input}
     env:
-      _target_: gym_custom.make
-      id: single-ur3-xy-left-comb-larr-for-train-v0
-    goal_cond: true # goal cond
-  obs_dim: 6
+      _target_: examples.pusht_env.PushTKeypointsEnv
+  obs_dim: 20
   act_dim: 2
   goal_dim: ${goal_dim}
 
 data:
-  _target_: dataset.get_ur3_train_val
-  data_directory: ${env_vars.datasets.ur3}
+  _target_: examples.dataset.get_pusht_train_val
+  data_directory: ${env_vars.datasets.pusht}
   goal_conditional: future
   window_size: ${window_size}
   future_seq_len: ${goal_window_size}
   min_future_sep: ${action_window_size}
   action_window_size: ${action_window_size}
+  visual_input: ${visual_input}
   vqbet_get_future_action_chunk: true
-  transform:
-    _target_: ur3_env.ur3_mask_robots
 
 save_every: 10
 save_path: "${env_vars.save_path}/checkpoints/${env.gym.id}/${now:%Y-%m-%d}/${now:%H-%M-%S}"
@@ -63,6 +62,9 @@ model:
   goal_dim: ${env.goal_dim}
   obs_window_size: ${window_size}
   act_window_size: ${action_window_size}
+  sequentially_select: ${sequentially_select}
+  visual_input: ${visual_input}
+  finetune_resnet: false
   gpt_model:
     _target_: vq_behavior_transformer.GPT
     config:
@@ -82,13 +84,15 @@ model:
     eval: true
     device: ${device}
     load_dir: ${vqvae_load_dir}
-  offset_loss_multiplier: 100
+    act_scale: 500
+  offset_loss_multiplier: 10
 
 goal_fn:
-  _target_: ur3_env.get_goal_fn
-  data_directory: ${env_vars.datasets.ur3}
+  _target_: examples.pusht_env.get_goal_fn
+  data_directory: ${env_vars.datasets.pusht}
   goal_conditional: ${data.goal_conditional}
   seed: ${seed}
   train_fraction: 0.95
-  goal_seq_len: ${window_size}
-  unconditional: false
+  goal_seq_len: ${goal_window_size}
+  goal_dim: ${goal_dim}
+  visual_input: ${visual_input}

@@ -11,7 +11,7 @@ from omegaconf import OmegaConf
 from vqvae.vqvae import *
 import wandb
 
-config_name = "pretrain_ant"
+config_name = "pretrain_kitchen"
 
 
 def seed_everything(random_seed: int):
@@ -23,14 +23,6 @@ def seed_everything(random_seed: int):
 
 @hydra.main(config_path="configs", config_name=config_name, version_base="1.2")
 def main(cfg):
-    run = wandb.init(
-        project=cfg.wandb.project,
-        entity=cfg.wandb.entity,
-        config=OmegaConf.to_container(cfg, resolve=True),
-    )
-    run_name = run.name or "Offline"
-    save_path = Path(cfg.save_path) / run_name
-    save_path.mkdir(parents=True, exist_ok=False)
 
     vqvae_model = hydra.utils.instantiate(cfg.vqvae_model)
     print(OmegaConf.to_yaml(cfg))
@@ -39,6 +31,14 @@ def main(cfg):
     train_loader = torch.utils.data.DataLoader(
         train_data, batch_size=cfg.batch_size, shuffle=True, pin_memory=False
     )
+    run = wandb.init(
+        project=cfg.wandb.project,
+        entity=cfg.wandb.entity,
+        config=OmegaConf.to_container(cfg, resolve=True),
+    )
+    run_name = run.name or "Offline"
+    save_path = Path(cfg.save_path) / run_name
+    save_path.mkdir(parents=True, exist_ok=False)
     for epoch in tqdm.trange(cfg.epochs):
         for data in tqdm.tqdm(train_loader):
             obs, act, goal = (x.to(cfg.device) for x in data)

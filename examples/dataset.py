@@ -6,7 +6,7 @@ import einops
 import numpy as np
 import torch
 from torch import default_generator, randperm
-from torch._utils import _accumulate
+from itertools import accumulate as _accumulate
 from torch.utils.data import Dataset, Subset, TensorDataset
 import pathlib
 import tqdm

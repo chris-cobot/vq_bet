@@ -1,0 +1,11 @@
+
+# TODO fill these out
+dataset_path: /home/chrislai/testing/vq_bet_official/dataset/vqbet_datasets_for_release # (i.e. /home/user/vqbet/vqbet_datasets_for_release)
+save_path: /home/chrislai/testing/vq_bet_official/checkpoints # (i.e. /home/user/vq-bet)
+wandb_entity: cobot-ai
+
+datasets:
+    ant: ${env_vars.dataset_path}/ant
+    relay_kitchen: ${env_vars.dataset_path}/relay_kitchen
+    pusht: ${env_vars.dataset_path}/pusht
+    ur3: ${env_vars.dataset_path}/ur3

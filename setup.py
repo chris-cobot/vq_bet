@@ -34,7 +34,7 @@ setup(
     install_requires=requirements,
     long_description_content_type="text/markdown",
     long_description=read("README.md"),
-    packages=find_packages(exclude=["examples", "tests"]),
+    packages=find_packages(exclude=["tests"]),
     keywords=[
         "artificial intelligence",
         "deep learning",
