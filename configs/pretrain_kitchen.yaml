@@ -52,15 +52,15 @@ vqvae_model:
   input_dim_h: ${action_window_size}
   input_dim_w: ${env.act_dim}
   n_latent_dims: 512
-  vqvae_n_embed: 32
+  vqvae_n_embed: 16
   vqvae_groups: 2
   eval: false
   device: ${device}
   use_conv_1d: true
   # SEANet Encoder/Decoder Configuration
-  seanet_n_filters: 32  # Base width for the model
+  seanet_n_filters: 16  # Base width for the model
   seanet_n_residual_layers: 1  # Number of residual layers
-  seanet_ratios: [8, 5, 4, 2]  # Kernel size and stride ratios for up/downsampling
+  seanet_ratios: [10, 5]  # Kernel size and stride ratios for up/downsampling # Was [8, 5, 4, 2]
   seanet_activation: 'ELU'  # Activation function (ELU, ReLU, etc.)
   seanet_activation_params: {'alpha': 1.0}  # Parameters for activation function
   seanet_norm: 'weight_norm'  # Normalization method (weight_norm, none, etc.)
@@ -73,7 +73,7 @@ vqvae_model:
   seanet_pad_mode: 'reflect'  # Padding mode (reflect, replicate, zeros)
   seanet_true_skip: false  # Use true skip connection or streamable convolution
   seanet_compress: 2  # Reduced dimensionality in residual branches
-  seanet_lstm: 2  # Number of LSTM layers (0 to disable)
+  seanet_lstm: 0  # Number of LSTM layers (0 to disable) # was 2
 
 goal_fn:
   _target_: examples.kitchen_env.get_goal_fn
