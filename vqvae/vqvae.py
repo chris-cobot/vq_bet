@@ -5,6 +5,7 @@ from torch import jit
 from vqvae.vqvae_utils import *
 import einops
 from vector_quantize_pytorch import ResidualVQ
+from encodec.encodec.modules.seanet import SEANetEncoder, SEANetDecoder
 
 
 class EncoderMLP(nn.Module):
@@ -56,6 +57,24 @@ class VqVae:
         load_dir=None,
         encoder_loss_multiplier=1.0,
         act_scale=1.0,
+        use_conv_1d=False,
+        # SEANet parameters
+        seanet_n_filters=32,
+        seanet_n_residual_layers=1,
+        seanet_ratios=[8, 5, 4, 2],
+        seanet_activation='ELU',
+        seanet_activation_params={'alpha': 1.0},
+        seanet_norm='weight_norm',
+        seanet_norm_params={},
+        seanet_kernel_size=7,
+        seanet_last_kernel_size=7,
+        seanet_residual_kernel_size=3,
+        seanet_dilation_base=2,
+        seanet_causal=False,
+        seanet_pad_mode='reflect',
+        seanet_true_skip=False,
+        seanet_compress=2,
+        seanet_lstm=2,
     ):
         self.n_latent_dims = n_latent_dims
         self.input_dim_h = input_dim_h
@@ -67,6 +86,7 @@ class VqVae:
         self.device = device
         self.encoder_loss_multiplier = encoder_loss_multiplier
         self.act_scale = act_scale
+        self.use_conv_1d = use_conv_1d
 
         discrete_cfg = {"groups": self.vqvae_groups, "n_embed": self.vqvae_n_embed}
 
@@ -79,7 +99,49 @@ class VqVae:
 
         self.vq_layer.device = device
 
-        if self.input_dim_h == 1:
+        # Use SEANet encoder/decoder when use_conv_1d=True
+        if use_conv_1d:
+            self.encoder = SEANetEncoder(
+                channels=input_dim_w,
+                dimension=n_latent_dims,
+                n_filters=seanet_n_filters,
+                n_residual_layers=seanet_n_residual_layers,
+                ratios=seanet_ratios,
+                activation=seanet_activation,
+                activation_params=seanet_activation_params,
+                norm=seanet_norm,
+                norm_params=seanet_norm_params,
+                kernel_size=seanet_kernel_size,
+                last_kernel_size=seanet_last_kernel_size,
+                residual_kernel_size=seanet_residual_kernel_size,
+                dilation_base=seanet_dilation_base,
+                causal=seanet_causal,
+                pad_mode=seanet_pad_mode,
+                true_skip=seanet_true_skip,
+                compress=seanet_compress,
+                lstm=seanet_lstm,
+            ).to(self.device)
+            self.decoder = SEANetDecoder(
+                channels=input_dim_w,
+                dimension=n_latent_dims,
+                n_filters=seanet_n_filters,
+                n_residual_layers=seanet_n_residual_layers,
+                ratios=seanet_ratios,
+                activation=seanet_activation,
+                activation_params=seanet_activation_params,
+                norm=seanet_norm,
+                norm_params=seanet_norm_params,
+                kernel_size=seanet_kernel_size,
+                last_kernel_size=seanet_last_kernel_size,
+                residual_kernel_size=seanet_residual_kernel_size,
+                dilation_base=seanet_dilation_base,
+                causal=seanet_causal,
+                pad_mode=seanet_pad_mode,
+                true_skip=seanet_true_skip,
+                compress=seanet_compress,
+                lstm=seanet_lstm,
+            ).to(self.device)
+        elif self.input_dim_h == 1:
             self.encoder = EncoderMLP(
                 input_dim=input_dim_w, output_dim=n_latent_dims
             ).to(self.device)
@@ -127,7 +189,12 @@ class VqVae:
 
     def get_action_from_latent(self, latent):
         output = self.decoder(latent) * self.act_scale
-        if self.input_dim_h == 1:
+        
+        if self.use_conv_1d:
+            # Conv1d output is (N, A, T), convert to (N, T, A)
+            output = einops.rearrange(output, "N A T -> N T A")
+            return output
+        elif self.input_dim_h == 1:
             return einops.rearrange(output, "N (T A) -> N T A", A=self.input_dim_w)
         else:
             return einops.rearrange(output, "N (T A) -> N T A", A=self.input_dim_w)
@@ -135,7 +202,13 @@ class VqVae:
     def preprocess(self, state):
         if not torch.is_tensor(state):
             state = get_tensor(state, self.device)
-        if self.input_dim_h == 1:
+        
+        if self.use_conv_1d:
+            # For conv1d: shape should be (batch, channels, time)
+            # Input state is (N, T, A) where T is time, A is action_dim
+            # Convert to (N, A, T) for conv1d
+            state = einops.rearrange(state, "N T A -> N A T")
+        elif self.input_dim_h == 1:
             state = state.squeeze(-2)  # state.squeeze(-1)
         else:
             state = einops.rearrange(state, "N T A -> N (T A)")
@@ -146,55 +219,125 @@ class VqVae:
         state = self.preprocess(state)
         with torch.no_grad():
             state_rep = self.encoder(state)
+            
+            if self.use_conv_1d:
+                # SEANet encoder output: (N, dimension, T)
+                # Reshape to (N, T, dimension) for VQ layer
+                state_rep = einops.rearrange(state_rep, "N D T -> N T D")
+                state_rep_shape = state_rep.shape[:-1]
+                state_rep_flat = state_rep.view(state_rep.size(0), -1, state_rep.size(-1))
+                state_rep_flat, vq_code, vq_loss_state = self.vq_layer(state_rep_flat)
+                state_vq = state_rep_flat.view(*state_rep_shape, -1)
+                # Reshape back to (N, D, T) for decoder
+                state_vq_decoder = einops.rearrange(state_vq, "N T D -> N D T")
+                state_rep_decoder = einops.rearrange(state_rep, "N T D -> N D T")
+                vq_code = vq_code.view(*state_rep_shape, -1)
+                vq_loss_state = torch.sum(vq_loss_state)
+                
+                if required_recon:
+                    recon_state = self.decoder(state_vq_decoder) * self.act_scale
+                    recon_state_ae = self.decoder(state_rep_decoder) * self.act_scale
+                    # Convert from (N, A, T) to (N, T, A)
+                    recon_state = einops.rearrange(recon_state, "N A T -> N T A")
+                    recon_state_ae = einops.rearrange(recon_state_ae, "N A T -> N T A")
+                    return state_vq, vq_code, recon_state, recon_state_ae
+                else:
+                    return state_vq, vq_code
+            else:
+                state_rep_shape = state_rep.shape[:-1]
+                state_rep_flat = state_rep.view(state_rep.size(0), -1, state_rep.size(1))
+                state_rep_flat, vq_code, vq_loss_state = self.vq_layer(state_rep_flat)
+                state_vq = state_rep_flat.view(*state_rep_shape, -1)
+                vq_code = vq_code.view(*state_rep_shape, -1)
+                vq_loss_state = torch.sum(vq_loss_state)
+                if required_recon:
+                    recon_state = self.decoder(state_vq) * self.act_scale
+                    recon_state_ae = self.decoder(state_rep) * self.act_scale
+                    if self.input_dim_h == 1:
+                        return state_vq, vq_code, recon_state, recon_state_ae
+                    else:
+                        return (
+                            state_vq,
+                            vq_code,
+                            torch.swapaxes(recon_state, -2, -1),
+                            torch.swapaxes(recon_state_ae, -2, -1),
+                        )
+                else:
+                    # econ_from_code = self.draw_code_forward(vq_code)
+                    return state_vq, vq_code
+
+    def vqvae_update(self, state):
+        state = state / self.act_scale
+        state = self.preprocess(state)
+        state_rep = self.encoder(state)
+        
+        if self.use_conv_1d:
+            # SEANet encoder output: (N, dimension, T)
+            # Reshape to (N, T, dimension) for VQ layer
+            state_rep = einops.rearrange(state_rep, "N D T -> N T D")
+            state_rep_shape = state_rep.shape[:-1]
+            state_rep_flat = state_rep.view(state_rep.size(0), -1, state_rep.size(-1))
+            state_rep_flat, vq_code, vq_loss_state = self.vq_layer(state_rep_flat)
+            state_vq = state_rep_flat.view(*state_rep_shape, -1)
+            # Reshape back to (N, D, T) for decoder
+            state_vq = einops.rearrange(state_vq, "N T D -> N D T")
+            vq_code = vq_code.view(*state_rep_shape, -1)
+            vq_loss_state = torch.sum(vq_loss_state)
+            
+            dec_out = self.decoder(state_vq)
+            encoder_loss = (state - dec_out).abs().mean()
+            
+            rep_loss = encoder_loss * self.encoder_loss_multiplier + (vq_loss_state * 5)
+            
+            # Optimize the critic
+            self.vqvae_optimizer.zero_grad()
+            rep_loss.backward()
+            self.vqvae_optimizer.step()
+            vqvae_recon_loss = torch.nn.MSELoss()(state, dec_out)
+            return (
+                encoder_loss.clone().detach(),
+                vq_loss_state.clone().detach(),
+                vq_code,
+                vqvae_recon_loss.item(),
+            )
+        else:
             state_rep_shape = state_rep.shape[:-1]
             state_rep_flat = state_rep.view(state_rep.size(0), -1, state_rep.size(1))
             state_rep_flat, vq_code, vq_loss_state = self.vq_layer(state_rep_flat)
             state_vq = state_rep_flat.view(*state_rep_shape, -1)
             vq_code = vq_code.view(*state_rep_shape, -1)
             vq_loss_state = torch.sum(vq_loss_state)
-            if required_recon:
-                recon_state = self.decoder(state_vq) * self.act_scale
-                recon_state_ae = self.decoder(state_rep) * self.act_scale
-                if self.input_dim_h == 1:
-                    return state_vq, vq_code, recon_state, recon_state_ae
-                else:
-                    return (
-                        state_vq,
-                        vq_code,
-                        torch.swapaxes(recon_state, -2, -1),
-                        torch.swapaxes(recon_state_ae, -2, -1),
-                    )
-            else:
-                # econ_from_code = self.draw_code_forward(vq_code)
-                return state_vq, vq_code
 
-    def vqvae_update(self, state):
-        state = state / self.act_scale
-        state = self.preprocess(state)
-        state_rep = self.encoder(state)
-        state_rep_shape = state_rep.shape[:-1]
-        state_rep_flat = state_rep.view(state_rep.size(0), -1, state_rep.size(1))
-        state_rep_flat, vq_code, vq_loss_state = self.vq_layer(state_rep_flat)
-        state_vq = state_rep_flat.view(*state_rep_shape, -1)
-        vq_code = vq_code.view(*state_rep_shape, -1)
-        vq_loss_state = torch.sum(vq_loss_state)
+            dec_out = self.decoder(state_vq)
+            encoder_loss = (state - dec_out).abs().mean()
 
-        dec_out = self.decoder(state_vq)
-        encoder_loss = (state - dec_out).abs().mean()
+            rep_loss = encoder_loss * self.encoder_loss_multiplier + (vq_loss_state * 5)
 
-        rep_loss = encoder_loss * self.encoder_loss_multiplier + (vq_loss_state * 5)
+            # Optimize the critic
+            self.vqvae_optimizer.zero_grad()
+            rep_loss.backward()
+            self.vqvae_optimizer.step()
+            vqvae_recon_loss = torch.nn.MSELoss()(state, dec_out)
+            return (
+                encoder_loss.clone().detach(),
+                vq_loss_state.clone().detach(),
+                vq_code,
+                vqvae_recon_loss.item(),
+            )
 
-        # Optimize the critic
-        self.vqvae_optimizer.zero_grad()
-        rep_loss.backward()
-        self.vqvae_optimizer.step()
-        vqvae_recon_loss = torch.nn.MSELoss()(state, dec_out)
-        return (
-            encoder_loss.clone().detach(),
-            vq_loss_state.clone().detach(),
-            vq_code,
-            vqvae_recon_loss.item(),
-        )
+    def count_parameters(self):
+        """Count total number of trainable parameters in the model."""
+        encoder_params = sum(p.numel() for p in self.encoder.parameters() if p.requires_grad)
+        decoder_params = sum(p.numel() for p in self.decoder.parameters() if p.requires_grad)
+        vq_params = sum(p.numel() for p in self.vq_layer.parameters() if p.requires_grad)
+        total_params = encoder_params + decoder_params + vq_params
+        
+        return {
+            "encoder_params": encoder_params,
+            "decoder_params": decoder_params,
+            "vq_params": vq_params,
+            "total_params": total_params,
+        }
 
     def state_dict(self):
         return {

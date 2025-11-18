@@ -1,0 +1,3 @@
+[submodule "encodec"]
+	path = encodec
+	url = https://github.com/facebookresearch/encodec

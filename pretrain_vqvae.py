@@ -39,6 +39,20 @@ def main(cfg):
     run_name = run.name or "Offline"
     save_path = Path(cfg.save_path) / run_name
     save_path.mkdir(parents=True, exist_ok=False)
+    
+    # Log model parameter counts
+    param_counts = vqvae_model.count_parameters()
+    print(f"\nModel Parameters:")
+    print(f"  Encoder: {param_counts['encoder_params']:,}")
+    print(f"  Decoder: {param_counts['decoder_params']:,}")
+    print(f"  VQ Layer: {param_counts['vq_params']:,}")
+    print(f"  Total: {param_counts['total_params']:,}\n")
+    wandb.log({
+        "model/encoder_params": param_counts['encoder_params'],
+        "model/decoder_params": param_counts['decoder_params'],
+        "model/vq_params": param_counts['vq_params'],
+        "model/total_params": param_counts['total_params'],
+    })
     for epoch in tqdm.trange(cfg.epochs):
         for data in tqdm.tqdm(train_loader):
             obs, act, goal = (x.to(cfg.device) for x in data)
